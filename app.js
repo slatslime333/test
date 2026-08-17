@@ -2571,46 +2571,52 @@ function clampBattleValue(value,min=0,max=100){
     return Math.max(min,Math.min(max,value));
 }
 
-function calculateLaunchQuality(side,angle,technique){
-    const s=Game[side];
-    if(!s?.blade || !s?.ratchet || !s?.bit) return "Okay";
+/*
+  LAUNCH QUALITY SYSTEM
+  Quality is independent from launch angle/technique.
+  FIXED QUALITY chooses one weighted-random result and keeps it.
+  ROLL QUALITY chooses a fresh weighted-random result each press.
+*/
+const LAUNCH_QUALITY_WEIGHTS=[
+    ["Horrible",8],["Bad",17],["Okay",40],["Good",25],["Perfect",10]
+];
 
-    const combo=calculateComboStats(s.blade,s.ratchet,s.bit);
-    const personality=s.blade.personality||{
-        aggression:50,control:50,consistency:50,risk:50
-    };
+function rollRandomLaunchQuality(){
+    let total=0;
+    for(const [,weight] of LAUNCH_QUALITY_WEIGHTS) total+=weight;
+    let roll=Math.random()*total;
+    for(const [quality,weight] of LAUNCH_QUALITY_WEIGHTS){
+        roll-=weight;
+        if(roll<=0) return quality;
+    }
+    return "Okay";
+}
 
-    const angleBonus={
-        "Flat":0,
-        "Slight Tilt":4,
-        "Hard Tilt":-3
-    }[angle] ?? 0;
+function setFixedLaunchQuality(side){
+    if(!Game[side]) return "Okay";
+    Game[side].launch=Game[side].launch||{};
+    if(!Game[side].launch.quality){
+        Game[side].launch.quality=rollRandomLaunchQuality();
+    }
+    Game[side].launch.qualityMode="Fixed";
+    return Game[side].launch.quality;
+}
 
-    const techniqueBonus={
-        "Center":3,
-        "X-Rail":0,
-        "Direct Clash":-2,
-        "Drop Launch":1,
-        "Center":1
-    }[technique] ?? 0;
+function rollLaunchQuality(side){
+    if(!Game[side]) return "Okay";
+    Game[side].launch=Game[side].launch||{};
+    Game[side].launch.quality=rollRandomLaunchQuality();
+    Game[side].launch.qualityMode="Roll";
+    return Game[side].launch.quality;
+}
 
-    const score=clampBattleValue(
-        (combo.stats.balance||70)*0.28 +
-        (combo.stats.mobility||70)*0.16 +
-        (combo.stats.stamina||70)*0.12 +
-        (personality.consistency||50)*0.34 +
-        (personality.control||50)*0.10 +
-        angleBonus +
-        techniqueBonus +
-        (Math.random()*12-6),
-        0,100
-    );
-
-    if(score>=92) return "Perfect";
-    if(score>=82) return "Good";
-    if(score>=68) return "Okay";
-    if(score>=55) return "Bad";
-    return "Horrible";
+function ensureLaunchQuality(side){
+    if(!Game[side]) return "Okay";
+    Game[side].launch=Game[side].launch||{};
+    if(!Game[side].launch.quality){
+        Game[side].launch.quality=rollRandomLaunchQuality();
+    }
+    return Game[side].launch.quality;
 }
 
 
@@ -3638,6 +3644,7 @@ function showVS(){
 }
 
 function showLetItRip(){
+
     if(!Game.player.blade || !Game.player.ratchet || !Game.player.bit ||
        !Game.cpu.blade || !Game.cpu.ratchet || !Game.cpu.bit){
         console.error("Launch setup blocked: combo data is missing.");
@@ -3647,11 +3654,17 @@ function showLetItRip(){
     Game.player.launch=Game.player.launch||{};
     Game.player.launch.angle=Game.player.launch.angle||"Flat";
     Game.player.launch.technique=Game.player.launch.technique||"Center";
-    Game.player.launch.quality=calculateLaunchQuality(
-        "player",Game.player.launch.angle,Game.player.launch.technique
-    );
+
+    if(!Game.player.launch.setupStage){
+        Game.player.launch.setupStage="quality";
+    }
+
+    // setupStage is deliberately separate from qualityMode.
+    // Quality is selected once, then the user moves to angle/technique.
+    const stage=Game.player.launch.setupStage || "quality";
 
     Game.cpu.launch=getAutomaticLaunchPlan("cpu");
+    rollLaunchQuality("cpu");
 
     NEW_BATTLE.player=newBattleLaunchState("player");
     NEW_BATTLE.cpu=newBattleLaunchState("cpu");
@@ -3669,71 +3682,137 @@ function showLetItRip(){
     const angleButton=(label,value,id)=>`
       <button id="${id}" class="menu-btn ${Game.player.launch.angle===value?"gold":"silver"}"
         type="button">${label}</button>`;
+
     const techButton=(label,value,id)=>`
       <button id="${id}" class="menu-btn ${Game.player.launch.technique===value?"gold":"silver"}"
         type="button">${label}</button>`;
 
-    controls.innerHTML=`
-      <div style="padding:10px;background:rgba(0,0,0,.20);border-radius:9px;">
-        <div style="font-size:12px;opacity:.72;margin-bottom:7px;">LAUNCH ANGLE</div>
-        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:7px;">
-          ${angleButton("FLAT","Flat","launchFlat")}
-          ${angleButton("SLIGHT TILT","Slight Tilt","launchSlight")}
-          ${angleButton("HARD TILT","Hard Tilt","launchHard")}
-        </div>
+    const qualityRPM={
+        Horrible:90,Bad:94,Okay:97,Good:99,Perfect:100
+    }[Game.player.launch.quality]||97;
 
-        <div style="font-size:12px;opacity:.72;margin:10px 0 7px;">LAUNCH TECHNIQUE</div>
-        <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:7px;">
-          ${techButton("CENTER","Center","launchCenter")}
-          ${techButton("X-RAIL","X-Rail","launchRail")}
-          ${techButton("DIRECT CLASH","Direct Clash","launchClash")}
-          ${techButton("DROP LAUNCH","Drop Launch","launchDrop")}
+    if(stage==="quality"){
+        controls.innerHTML=`
+          <div style="padding:10px;background:rgba(0,0,0,.20);border-radius:9px;">
+            <div style="font-size:12px;opacity:.72;margin-bottom:7px;">
+              LAUNCH QUALITY
+            </div>
+            <div style="font-size:12px;opacity:.78;text-align:center;margin-bottom:9px;">
+              Choose your launch quality. Your choice is locked for this launch.
+            </div>
 
-        </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <button class="menu-btn silver" id="fixedQualityBtn" type="button">
+                FIXED QUALITY
+              </button>
+              <button class="menu-btn gold" id="rollQualityBtn" type="button">
+                ROLL QUALITY
+              </button>
+            </div>
 
-        <div id="launchInfo" style="margin-top:9px;font-size:12px;opacity:.82;text-align:center;">
-          ${Game.player.launch.angle} · ${Game.player.launch.technique}
-          <br>
-          <strong>LAUNCH QUALITY: ${Game.player.launch.quality || "Okay"}</strong>
-          · START RPM: ${({
-              Horrible:90,Bad:94,Okay:97,Good:99,Perfect:100
-          }[Game.player.launch.quality]||97)}%
-        </div>
+            <div style="font-size:11px;opacity:.60;text-align:center;margin-top:8px;">
+              Fixed = random quality locked in · Roll = random quality revealed now
+            </div>
 
-        <div style="display:flex;gap:8px;margin-top:9px;">
-          <button class="menu-btn gold" id="startBattleNow" type="button" style="flex:1;">
-            LET IT RIP
-          </button>
-          <button class="menu-btn silver" id="backToVS" type="button" style="flex:1;">
-            ← BACK
-          </button>
-        </div>
-      </div>
-    `;
+            <div style="display:flex;gap:8px;margin-top:9px;">
+              <button class="menu-btn silver" id="backToVS" type="button" style="flex:1;">
+                ← BACK
+              </button>
+            </div>
+          </div>
+        `;
+    }else{
+        controls.innerHTML=`
+          <div style="padding:10px;background:rgba(0,0,0,.20);border-radius:9px;">
+            <div style="font-size:12px;opacity:.72;margin-bottom:7px;">LAUNCH ANGLE</div>
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:7px;">
+              ${angleButton("FLAT","Flat","launchFlat")}
+              ${angleButton("SLIGHT TILT","Slight Tilt","launchSlight")}
+              ${angleButton("HARD TILT","Hard Tilt","launchHard")}
+            </div>
+
+            <div style="font-size:12px;opacity:.72;margin:10px 0 7px;">LAUNCH TECHNIQUE</div>
+            <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:7px;">
+              ${techButton("CENTER","Center","launchCenter")}
+              ${techButton("X-RAIL","X-Rail","launchRail")}
+              ${techButton("DIRECT CLASH","Direct Clash","launchClash")}
+              ${techButton("DROP LAUNCH","Drop Launch","launchDrop")}
+            </div>
+
+            <div id="launchInfo" style="margin-top:9px;font-size:12px;opacity:.82;text-align:center;">
+              ${Game.player.launch.angle} · ${Game.player.launch.technique}
+              <br>
+              <strong>LAUNCH QUALITY: ${Game.player.launch.quality || "Okay"}</strong>
+              · ${Game.player.launch.qualityMode==="Roll" ? "ROLLED" : "FIXED"}
+              · START RPM: ${qualityRPM}%
+            </div>
+
+            <div style="display:flex;gap:8px;margin-top:9px;">
+              <button class="menu-btn gold" id="startBattleNow" type="button" style="flex:1;">
+                LET IT RIP
+              </button>
+              <button class="menu-btn silver" id="backToQuality" type="button" style="flex:1;">
+                ← QUALITY
+              </button>
+            </div>
+          </div>
+        `;
+    }
 
     card.appendChild(controls);
 
-    const setLaunch=(angle,technique)=>{
+    const rebuildAngleTechnique=(angle,technique)=>{
         Game.player.launch.angle=angle;
         Game.player.launch.technique=technique;
-        Game.player.launch.quality=calculateLaunchQuality(
-            "player",angle,technique
-        );
-        // Rebuild the preview and controls without starting physics.
+        // Quality is already selected and MUST NOT reroll here.
+        Game.player.launch.setupStage="launch";
         showLetItRip();
     };
 
-    document.getElementById("launchFlat").onclick=()=>setLaunch("Flat",Game.player.launch.technique);
-    document.getElementById("launchSlight").onclick=()=>setLaunch("Slight Tilt",Game.player.launch.technique);
-    document.getElementById("launchHard").onclick=()=>setLaunch("Hard Tilt",Game.player.launch.technique);
+    if(stage==="quality"){
+        document.getElementById("fixedQualityBtn").onclick=()=>{
+            setFixedLaunchQuality("player");
+            Game.player.launch.setupStage="launch";
+            showLetItRip();
+        };
 
-    document.getElementById("launchCenter").onclick=()=>setLaunch(Game.player.launch.angle,"Center");
-    document.getElementById("launchRail").onclick=()=>setLaunch(Game.player.launch.angle,"X-Rail");
-    document.getElementById("launchClash").onclick=()=>setLaunch(Game.player.launch.angle,"Direct Clash");
-    document.getElementById("launchDrop").onclick=()=>setLaunch(Game.player.launch.angle,"Drop Launch");
+        document.getElementById("rollQualityBtn").onclick=()=>{
+            rollLaunchQuality("player");
+            Game.player.launch.setupStage="launch";
+            showLetItRip();
+        };
+
+        document.getElementById("backToVS").onclick=showVS;
+        return;
+    }
+
+    document.getElementById("launchFlat").onclick=()=>
+        rebuildAngleTechnique("Flat",Game.player.launch.technique);
+
+    document.getElementById("launchSlight").onclick=()=>
+        rebuildAngleTechnique("Slight Tilt",Game.player.launch.technique);
+
+    document.getElementById("launchHard").onclick=()=>
+        rebuildAngleTechnique("Hard Tilt",Game.player.launch.technique);
+
+    document.getElementById("launchCenter").onclick=()=>
+        rebuildAngleTechnique(Game.player.launch.angle,"Center");
+
+    document.getElementById("launchRail").onclick=()=>
+        rebuildAngleTechnique(Game.player.launch.angle,"X-Rail");
+
+    document.getElementById("launchClash").onclick=()=>
+        rebuildAngleTechnique(Game.player.launch.angle,"Direct Clash");
+
+    document.getElementById("launchDrop").onclick=()=>
+        rebuildAngleTechnique(Game.player.launch.angle,"Drop Launch");
 
     document.getElementById("startBattleNow").onclick=startNewBattle;
-    document.getElementById("backToVS").onclick=showVS;
+
+    document.getElementById("backToQuality").onclick=()=>{
+        Game.player.launch.setupStage="quality";
+        showLetItRip();
+    };
 }
 
 /*========================================================
@@ -3847,23 +3926,9 @@ function newBattleLaunchState(side){
                 technique:Game.player.launch.technique,
                 angle:Game.player.launch.angle||"Flat",
                 quality:Game.player.launch.quality ||
-                    calculateLaunchQuality(
-                        "player",
-                        Game.player.launch.angle||"Flat",
-                        Game.player.launch.technique
-                    )
+                    ensureLaunchQuality("player")
               }
             : getAutomaticLaunchPlan(side);
-
-    const isDropLaunch=plan.technique==="Drop Launch";
-    const sideSign=side==="player"?1:-1;
-    const startX=isDropLaunch
-        ? 0
-        : sideSign*(-0.70 + placementJitter*0.18);
-    const startY=isDropLaunch
-        ? -0.47 + placementJitter*0.30
-        : placementJitter;
-    const direction=isDropLaunch ? 0 : sideSign;
 
     const qualityFactor={
         Horrible:0.72,Bad:0.86,Okay:1.00,Good:1.08,Perfect:1.15
@@ -3888,6 +3953,20 @@ function newBattleLaunchState(side){
     }[plan.quality]||0.030;
 
     const placementJitter=(Math.random()-0.5)*qualityPlacement;
+
+    if(!plan.quality){
+        plan.quality=ensureLaunchQuality(side);
+    }
+
+    const isDropLaunch=plan.technique==="Drop Launch";
+    const sideSign=side==="player"?1:-1;
+    const startX=isDropLaunch
+        ? 0
+        : sideSign*(-0.70 + placementJitter*0.18);
+    const startY=isDropLaunch
+        ? -0.47 + placementJitter*0.30
+        : placementJitter;
+    const direction=isDropLaunch ? 0 : sideSign;
 
     // Launch angle is a real release vector:
     // Flat = forward/stable
@@ -3936,6 +4015,9 @@ function newBattleLaunchState(side){
             0.40,1
         ),
         radius:0.096,
+        // Physical mass is based on the actual blade weight. It is used for
+        // collision energy; it does not replace Attack/Knockback stats.
+        mass:Math.max(0.82,Math.min(1.18,(combo.blade?.weight||35)/35)),
         hitFlash:0,impactScale:1,lastKnockback:0,
         stats,blade:combo.blade,bit:combo.bit,
         launchPlan:plan,
@@ -3965,6 +4047,8 @@ function newBattleLaunchState(side){
         railEngaged:false,railProgress:0,railDistance:0,
         railSpeed:0,railRideTime:0,railTravelDistance:0,
         railLoops:0,
+        railGrip:0,
+        railDirection:0,
         railContactPoint:null,
         railExitCooldown:0,
         railExited:false,
@@ -4167,44 +4251,130 @@ function renderNewBattle(){
       </main>`;
 }
 
-function finishNewBattle(winnerSide){
-    if(!NEW_BATTLE.active) return;
+function finishNewBattle(winnerSide,finishType="Spin Finish"){
+    if(NEW_BATTLE.finishPending) return;
 
+    NEW_BATTLE.finishPending=true;
     NEW_BATTLE.active=false;
     if(NEW_BATTLE.raf) cancelAnimationFrame(NEW_BATTLE.raf);
 
     Game.battle.finished=true;
     Game.battle.matchFinished=true;
     Game.battle.winner=winnerSide;
+    Game.battle.finishType=finishType;
 
     const winner=winnerSide==="player"
         ? NEW_BATTLE.player
         : NEW_BATTLE.cpu;
 
-    const app=document.getElementById("app");
-    if(app){
-        app.innerHTML=`
-          <div class="background"></div>
-          <main class="menu">
-            <div class="logo">
-              <div class="logo-icon">⚔</div>
-              <h1>WINNER</h1>
-              <p>${winner.blade.name}</p>
-            </div>
-            <section class="menu-card" style="text-align:center;">
-              <h2 style="margin:8px 0;">${winner.blade.name}</h2>
-              <p>SPIN FINISH</p>
-              <p style="opacity:.65;font-size:12px;">Returning to main menu...</p>
-            </section>
-          </main>`;
+    const loser=winnerSide==="player"
+        ? NEW_BATTLE.cpu
+        : NEW_BATTLE.player;
+
+    // Keep the stadium visible for two seconds so the player can actually
+    // see the Bey enter/fall into the pocket or Xtreme zone.
+    const commentary=document.getElementById("newCommentary");
+    if(commentary){
+        commentary.textContent=
+            finishType==="Xtreme"
+                ? `${loser.blade.name} falls into the XTREME ZONE!`
+                : finishType==="Pocket"
+                    ? `${loser.blade.name} falls into the POCKET!`
+                    : `${winner.blade.name} wins by SPIN FINISH.`;
     }
 
-    // Give the result screen a moment to be read, then return to the
-    // existing main menu. Reload is intentional because the main menu is
-    // owned by index.html and we are not changing index/style.
-    setTimeout(()=>location.reload(),1800);
+    const app=document.getElementById("app");
+    setTimeout(()=>{
+        const winnerNow=winnerSide==="player"
+            ? NEW_BATTLE.player
+            : NEW_BATTLE.cpu;
+
+        if(app){
+            app.innerHTML=`
+              <div class="background"></div>
+              <main class="menu">
+                <div class="logo">
+                  <div class="logo-icon">⚔</div>
+                  <h1>${finishType==="Xtreme"?"XTREME FINISH":
+                            finishType==="Pocket"?"POCKET FINISH":"WINNER"}</h1>
+                  <p>${winnerNow.blade.name}</p>
+                </div>
+                <section class="menu-card" style="text-align:center;">
+                  <h2 style="margin:8px 0;">${winnerNow.blade.name}</h2>
+                  <p>${finishType.toUpperCase()}</p>
+                  <p style="opacity:.65;font-size:12px;">Returning to main menu...</p>
+                </section>
+              </main>`;
+        }
+
+        setTimeout(()=>location.reload(),1200);
+    },2000);
 }
 
+
+function checkForcedStadiumFinish(s){
+
+    const age=performance.now()-(s.lastImpactAt||0);
+    if(age>900) return null;
+
+    const force=s.lastImpactForce||0;
+    const speed=speedOf(s);
+
+    // A rail-exit knockback gets a real advantage because the Bey is already
+    // moving toward the lower stadium when it leaves the rail.
+    const exitBoost=s.railExited?1.18:1.0;
+    const effectiveForce=force*exitBoost;
+
+    // Xtreme zone: central lower opening. Require a genuine high-force
+    // displacement, not merely entering the red area.
+    const inXtreme=
+        s.y>=0.78 &&
+        s.y<=0.98 &&
+        Math.abs(s.x)<=0.19;
+
+    if(
+        inXtreme &&
+        effectiveForce>=0.0130 &&
+        speed>=0.032 &&
+        (s.vy>0.010 || s.railExited)
+    ){
+        return "Xtreme";
+    }
+
+    // Pockets are wider and require slightly less force than Xtreme, but
+    // still require a recent impact and meaningful outward travel.
+    const leftPocket=
+        s.x<=-0.64 &&
+        s.y>=0.76 &&
+        speed>=0.030;
+
+    const rightPocket=
+        s.x>=0.64 &&
+        s.y>=0.76 &&
+        speed>=0.030;
+
+    if(
+        (leftPocket||rightPocket) &&
+        effectiveForce>=0.0095 &&
+        speed>=0.028 &&
+        s.y>0.80 &&
+        (s.vy>0.006 || Math.abs(s.vx)>0.016)
+    ){
+        return "Pocket";
+    }
+
+    return null;
+}
+
+function applyKnockbackBoundaryOverride(s){
+
+    if(!s.knockbackOverrideUntil) return;
+
+    if(performance.now()>s.knockbackOverrideUntil){
+        s.knockbackOverrideUntil=0;
+        s.knockbackOverrideForce=0;
+    }
+}
 
 function newBattleFrame(now){
     if(!NEW_BATTLE.active) return;
@@ -4255,7 +4425,7 @@ function newBattleFrame(now){
         if(impactGroup && NEW_BATTLE.lastImpact){
             const imp=NEW_BATTLE.lastImpact;
             const age=Math.max(0,(performance.now()-imp.time)/1000);
-            const life=0.30;
+            const life=0.38;
             if(age<life){
                 const u=age/life;
                 const x=50+imp.x*39;
@@ -4274,28 +4444,28 @@ function newBattleFrame(now){
                 if(flash){
                     flash.setAttribute("cx",x);
                     flash.setAttribute("cy",y);
-                    flash.setAttribute("r",String(13+u*18*strength));
-                    flash.setAttribute("stroke-width",String(3.5-u*1.4));
+                    flash.setAttribute("r",String(14+u*24*strength));
+                    flash.setAttribute("stroke-width",String(4.0-u*1.5));
                 }
                 if(ring){
                     ring.setAttribute("cx",x);
                     ring.setAttribute("cy",y);
-                    ring.setAttribute("r",String(7+u*25*strength));
+                    ring.setAttribute("r",String(8+u*32*strength));
                 }
                 if(ring2){
                     ring2.setAttribute("cx",x);
                     ring2.setAttribute("cy",y);
-                    ring2.setAttribute("r",String(5+u*18*strength));
+                    ring2.setAttribute("r",String(6+u*24*strength));
                 }
                 if(ring3){
                     ring3.setAttribute("cx",x);
                     ring3.setAttribute("cy",y);
-                    ring3.setAttribute("r",String(3+u*12*strength));
+                    ring3.setAttribute("r",String(4+u*17*strength));
                 }
                 if(txt){
                     txt.setAttribute("x",x);
-                    txt.setAttribute("y",String(y-20-u*10));
-                    txt.setAttribute("font-size",String(18+Math.min(5,strength*2)));
+                    txt.setAttribute("y",String(y-22-u*12));
+                    txt.setAttribute("font-size",String(19+Math.min(6,strength*2.2)));
                     txt.textContent=imp.heavy?"HEAVY HIT!":"HIT!";
                 }
             }else{
@@ -4329,6 +4499,13 @@ function newBattleFrame(now){
                 const rider=p.railEngaged?p:c;
                 commentary.textContent=
                     `${rider.blade.name} is riding the X Rail and building speed.`;
+            }else if(NEW_BATTLE.finishPending){
+                commentary.textContent=
+                    Game.battle.finishType==="Xtreme"
+                        ? "XTREME FINISH!"
+                        : Game.battle.finishType==="Pocket"
+                            ? "POCKET FINISH!"
+                            : "SPIN FINISH!";
             }else if(p.rpm<=0.001 || c.rpm<=0.001){
                 const winner=p.rpm>c.rpm?p:c;
                 commentary.textContent=
@@ -4373,19 +4550,31 @@ function newBattleFrame(now){
             // This is intentionally difficult: pocket finishes require a
             // genuine knockback event, not a tap or slow drift.
             return (
-                impactForce>=0.0105 &&
-                speed>=0.032 &&
-                outward>=0.010 &&
-                radial>=0.86
+                impactForce>=0.0095 &&
+                speed>=0.028 &&
+                outward>=0.008 &&
+                radial>=0.84
             );
         };
 
+        const pForcedFinish=checkForcedStadiumFinish(p);
+        const cForcedFinish=checkForcedStadiumFinish(c);
+
+        if(pForcedFinish){
+            finishNewBattle("cpu",pForcedFinish);
+            return;
+        }
+        if(cForcedFinish){
+            finishNewBattle("player",cForcedFinish);
+            return;
+        }
+
         if(checkPocketFinish(p)){
-            finishNewBattle("cpu");
+            finishNewBattle("cpu","Pocket");
             return;
         }
         if(checkPocketFinish(c)){
-            finishNewBattle("player");
+            finishNewBattle("player","Pocket");
             return;
         }
 
@@ -4478,33 +4667,85 @@ function newXRailCrossedExit(previousDistance,nextDistance,direction){
 }
 
 function newXRailEngagementChance(s,approachSpeed,alignment,approachRatio){
-    const bitPhysics=BIT_PHYSICS[s.bit?.name] || BIT_PHYSICS.Point;
-    const affinity=(bitPhysics.xRailAffinity||0)/100;
-    const movement=(bitPhysics.movement||60)/100;
-    const isAttack=movement>=0.80;
+    const bp=bitPhysics(s);
+    const rpm=newBattleClamp(s.rpm,0,1);
+    const tilt=newBattleClamp(s.tiltLevel||0,0,1);
+    const stability=newBattleClamp(s.stability||0,0,1);
 
-    const speedFactor=newBattleClamp((approachSpeed-0.012)/0.038,0,1);
-    const alignmentFactor=newBattleClamp((alignment-0.22)/0.55,0,1);
-    const impactAngleFactor=newBattleClamp((approachRatio-0.28)/0.55,0,1);
+    const affinity=(bp.xRailAffinity||0)/100;
+    const movement=(bp.movement||60)/100;
+    const control=(bp.control||60)/100;
 
-    // Realistic X-Rail access is selective:
-    // Attack/Rush bits get the strongest chance, while stamina/defense bits
-    // can still catch it occasionally but should not repeatedly farm it.
-    const attackBonus=isAttack ? 0.12 : 0;
-    const base=isAttack ? 0.003 : 0.0005;
-
-    return newBattleClamp(
-        base +
-        affinity*0.10 +
-        movement*0.035 +
-        speedFactor*0.28 +
-        alignmentFactor*0.15 +
-        impactAngleFactor*0.16 +
-        attackBonus,
-        0.0005,0.52
+    /*
+      This is not a "chance to randomly grab the rail."
+      It represents how well the current physical state can satisfy the
+      rail's capture requirements.
+    */
+    const speedSupport=newBattleClamp(
+        (approachSpeed-0.010)/0.040,0,1
     );
+
+    const alignmentSupport=newBattleClamp(
+        (alignment-0.20)/0.62,0,1
+    );
+
+    const approachSupport=newBattleClamp(
+        1-Math.abs(approachRatio-0.40)/0.40,0,1
+    );
+
+    const rpmSupport=newBattleClamp(
+        (rpm-0.22)/0.55,0,1
+    );
+
+    const tiltSupport=
+        1-newBattleClamp((tilt-0.08)/0.30,0,1);
+
+    const stabilitySupport=
+        0.45+stability*0.55;
+
+    const physicalScore=
+        speedSupport*0.24+
+        alignmentSupport*0.22+
+        approachSupport*0.17+
+        rpmSupport*0.14+
+        tiltSupport*0.13+
+        stabilitySupport*0.05+
+        control*0.03+
+        affinity*0.02;
+
+    return newBattleClamp(physicalScore,0,1);
 }
 
+function railCaptureSupport(s){
+    const bp=bitPhysics(s);
+    const speed=speedOf(s);
+    const rpm=newBattleClamp(s.rpm,0,1);
+    const tilt=newBattleClamp(s.tiltLevel||0,0,1);
+    const stability=newBattleClamp(s.stability||0,0,1);
+
+    const movement=(bp.movement||60)/100;
+    const control=(bp.control||60)/100;
+    const affinity=(bp.xRailAffinity||50)/100;
+
+    // Attack bits have a natural rail advantage, but the actual state still
+    // has to support the capture.
+    const movementBias=0.78+movement*0.22;
+    const speedSupport=newBattleClamp((speed-0.014)/0.050,0,1);
+    const rpmSupport=newBattleClamp((rpm-0.18)/0.62,0,1);
+    const tiltSupport=1-newBattleClamp((tilt-0.10)/0.28,0,1);
+    const stabilitySupport=0.55+stability*0.45;
+
+    return newBattleClamp(
+        speedSupport*0.27+
+        rpmSupport*0.20+
+        tiltSupport*0.25+
+        stabilitySupport*0.10+
+        control*0.07+
+        affinity*0.06+
+        movementBias*0.05,
+        0,1
+    );
+}
 function speedOf(s){
     return Math.hypot(s.vx,s.vy);
 }
@@ -4514,7 +4755,19 @@ function bitPhysics(s){
 }
 
 function railDirection(s){
+    if(s.railDirection===1 || s.railDirection===-1) return s.railDirection;
     return s.spinDirection || -1;
+}
+function railDirectionAtPoint(s,point){
+    /*
+      The rail geometry is stored in clockwise order in screen coordinates.
+      Right-spin Beys travel counter-clockwise, so right spin follows the
+      reverse path. Left spin follows the stored path.
+
+      Do not infer direction from the local radial vector: doing that made
+      right-spin Beys select the wrong rail direction on different segments.
+    */
+    return s.spinDirection===1 ? 1 : -1;
 }
 
 function bounceOffRail(s,nearest){
@@ -4530,50 +4783,53 @@ function bounceOffRail(s,nearest){
     const balance=(s.stats?.balance||70)/99;
     const control=(bp.control||60)/100;
     const speed=speedOf(s);
-    const rpm=newBattleClamp(s.rpm,0,1);
 
-    // Always separate from the rail. This prevents a tangent/zero-velocity
-    // contact from becoming a stuck state.
-    const push=0.008+s.radius*0.24;
-    s.x=nearest.x+nx*push;
-    s.y=nearest.y+ny*push;
+    /*
+      IMPORTANT:
+      Merely being close to the rail is not a collision. If the Bey is moving
+      away from the rail or nearly tangent to it, do nothing. The old code
+      bounced every frame while inside the contact radius, which is the direct
+      cause of the "stuck to rail" behavior.
+    */
+    const incomingNormal=s.vx*nx+s.vy*ny;
+    if(incomingNormal>=-0.0015){
+        return false;
+    }
 
-    const normal=s.vx*nx+s.vy*ny;
+    const contactRadius=0.030+s.radius*0.24;
+    const separation=Math.max(
+        contactRadius+0.006,
+        0.060+s.radius*0.04
+    );
+
+    s.x=nearest.x+nx*separation;
+    s.y=nearest.y+ny*separation;
+
     const tx=-ny;
     const ty=nx;
     const tangent=s.vx*tx+s.vy*ty;
 
-    // If the Bey is entering the rail, reflect the incoming normal velocity.
-    // If it is already tangent/away, create a small physical rebound instead
-    // of leaving it pinned to the surface.
     const restitution=newBattleClamp(
-        0.24+balance*0.18+control*0.10+
+        0.26+balance*0.18+control*0.10+
         Math.min(0.10,speed*1.2),
-        0.22,0.52
+        0.24,0.54
     );
 
-    let resolvedNormal;
-    if(normal<0){
-        resolvedNormal=-normal*restitution;
-    }else{
-        resolvedNormal=Math.max(normal*0.25,0.0045+speed*0.10);
-    }
-
+    const resolvedNormal=-incomingNormal*restitution;
     const tangentDamp=newBattleClamp(
-        0.72+control*0.12,
-        0.70,0.90
+        0.78+control*0.10,
+        0.76,0.90
     );
 
     s.vx=nx*resolvedNormal+tx*tangent*tangentDamp;
     s.vy=ny*resolvedNormal+ty*tangent*tangentDamp;
 
-    // A failed rail catch changes the trajectory and costs a little energy.
     s.surfaceBounce=0.20;
     s.surfaceRecovery=0.12;
     s.motionPhase+=0.75+Math.random()*0.60;
     s.motionPhase2+=0.35+Math.random()*0.50;
 
-    const impactSpeed=Math.max(0,-normal);
+    const impactSpeed=Math.max(0,-incomingNormal);
     s.rpm=newBattleClamp(
         s.rpm-(0.0012+impactSpeed*0.014),
         0,1
@@ -4583,315 +4839,232 @@ function bounceOffRail(s,nearest){
         0,1
     );
 
-    // A rail bounce is allowed to try again later only if the Bey genuinely
-    // approaches the rail again; no timed "anti-rail" patch is used.
+    return true;
 }
 function tryNewXRailEngagement(s){
-
     if(s.railEngaged) return true;
-
     const nearest=newXRailNearest(s.x,s.y);
     if(!nearest) return false;
 
-    const distance=Math.sqrt(nearest.dist2);
-    const bp=bitPhysics(s);
-    const speed=speedOf(s);
+    const bp=bitPhysics(s), speed=speedOf(s);
     const rpm=newBattleClamp(s.rpm,0,1);
     const tilt=newBattleClamp(s.tiltLevel||0,0,1);
-
-    const contactRadius=0.030+s.radius*0.24;
-    if(distance>contactRadius) return false;
-
-    /*
-      A rail capture needs usable momentum. Slow contact is a wall hit,
-      not an automatic rail grab.
-    */
-    const effectiveMomentum=
-        speed*
-        (0.55+0.45*rpm)*
-        (1-0.58*tilt);
-
-    const minimumMomentum=
-        0.017+
-        tilt*0.014;
-
-    if(effectiveMomentum<minimumMomentum) return false;
-
-    const dx=s.x-nearest.x;
-    const dy=s.y-nearest.y;
-    const len=Math.hypot(dx,dy)||1;
-    const nx=dx/len;
-    const ny=dy/len;
-
-    const normalVelocity=s.vx*nx+s.vy*ny;
-    const approachSpeed=Math.max(0,-normalVelocity);
-
-    if(approachSpeed<0.010+tilt*0.008) return false;
-
-    const direction=railDirection(s);
-    const desiredTx=nearest.tx*direction;
-    const desiredTy=nearest.ty*direction;
-    const tangentVelocity=s.vx*desiredTx+s.vy*desiredTy;
-
-    if(tangentVelocity<=0) return false;
-
-    const tangentRatio=
-        Math.abs(tangentVelocity)/Math.max(speed,0.001);
-    const approachRatio=
-        approachSpeed/Math.max(speed,0.001);
-
+    const stability=newBattleClamp(s.stability||0,0,1);
     const control=(bp.control||60)/100;
     const movement=(bp.movement||60)/100;
     const affinity=(bp.xRailAffinity||50)/100;
 
-    /*
-      Rail capture is a glancing impact. A square hit is supposed to bounce.
-    */
-    const minimumTangent=0.43-control*0.055;
-    const maximumApproach=0.70+control*0.045;
+    if(Math.sqrt(nearest.dist2)>0.026+s.radius*0.18) return false;
 
-    if(tangentRatio<minimumTangent) return false;
-    if(approachRatio>maximumApproach) return false;
+    const dx=s.x-nearest.x, dy=s.y-nearest.y;
+    const len=Math.hypot(dx,dy)||1;
+    const nx=dx/len, ny=dy/len;
+    const approachSpeed=Math.max(0,-(s.vx*nx+s.vy*ny));
 
-    // A significantly tilted Bey cannot hook the rail reliably.
-    if(tilt>0.34) return false;
+    if(approachSpeed<0.012+tilt*0.010+(1-stability)*0.004) return false;
 
-    const speedQuality=newBattleClamp(
-        (effectiveMomentum-minimumMomentum)/0.040,0,1
-    );
-    const angleQuality=newBattleClamp(
-        (tangentRatio-minimumTangent)/
-        Math.max(0.01,1-minimumTangent),0,1
-    );
-    const approachQuality=newBattleClamp(
-        1-Math.abs(approachRatio-0.38)/0.38,0,1
-    );
-    const tiltQuality=1-newBattleClamp(tilt/0.34,0,1);
+    const direction=railDirectionAtPoint(s,nearest);
+    const tangentX=nearest.tx*direction, tangentY=nearest.ty*direction;
+    const tangentVelocity=s.vx*tangentX+s.vy*tangentY;
+    const tangentRatio=tangentVelocity/Math.max(speed,0.0001);
+    const approachRatio=approachSpeed/Math.max(speed,0.0001);
+
+    const effectiveMomentum=tangentVelocity*(0.70+0.30*rpm)*(1-0.62*tilt);
+    const minimumMomentum=0.024+tilt*0.016+(1-stability)*0.006;
+    if(effectiveMomentum<minimumMomentum) return false;
+
+    const minimumTangent=0.56-control*0.06-affinity*0.035;
+    const maximumApproach=0.54+control*0.08+movement*0.03;
+    if(tangentRatio<minimumTangent || approachRatio>maximumApproach) return false;
+
+    const tiltLimit=0.255+stability*0.045+control*0.025;
+    if(tilt>tiltLimit) return false;
+
+    const speedQuality=newBattleClamp((effectiveMomentum-minimumMomentum)/0.045,0,1);
+    const angleQuality=newBattleClamp((tangentRatio-minimumTangent)/Math.max(0.01,1-minimumTangent),0,1);
+    const approachQuality=newBattleClamp(1-Math.abs(approachRatio-0.34)/0.34,0,1);
+    const tiltQuality=1-newBattleClamp(tilt/Math.max(0.01,tiltLimit),0,1);
+    const statusQuality=stability*0.70+rpm*0.30;
 
     const physicalScore=
-        speedQuality*0.34+
-        angleQuality*0.28+
-        approachQuality*0.18+
-        tiltQuality*0.14+
-        control*0.04+
-        affinity*0.02;
+        speedQuality*0.30+angleQuality*0.25+approachQuality*0.17+
+        tiltQuality*0.18+statusQuality*0.08+control*0.015+affinity*0.005;
 
-    const threshold=0.56+(movement<0.80?0.06:0);
-    const variance=(Math.random()-0.5)*0.025;
-
-    if(physicalScore+variance<threshold) return false;
+    const threshold=0.70-movement*0.055-affinity*0.025;
+    if(physicalScore+(Math.random()-0.5)*0.018<threshold) return false;
 
     const g=getNewXRailGeometry();
+    const tangentialCarry=Math.max(tangentVelocity,speed*0.72);
+    const railSpeed=newBattleClamp(
+        tangentialCarry*(1.24+movement*0.14+rpm*0.12+affinity*0.05),
+        0.065,0.220
+    );
 
+    s.railDirection=direction;
+    s.railGrip=newBattleClamp(physicalScore,0.62,1);
     s.railEngaged=true;
     s.railUses=(s.railUses||0)+1;
     s.railContactPoint={x:nearest.x,y:nearest.y};
     s.railDistance=nearest.distance;
     s.railProgress=nearest.distance/g.total;
-
-    s.railSpeed=newBattleClamp(
-        speed*(1.00+movement*0.08+affinity*0.04),
-        0.020,0.072
-    );
-
+    s.railSpeed=railSpeed;
     s.railRideTime=0;
     s.railTravelDistance=0;
     s.railLoops=0;
 
-    s.x=nearest.x;
-    s.y=nearest.y;
-
-    if(normalVelocity<0){
-        s.vx-=normalVelocity*nx;
-        s.vy-=normalVelocity*ny;
-    }
-
+    const normalRelease=Math.max(0.002,approachSpeed*0.12);
+    s.x=nearest.x+nx*0.006;
+    s.y=nearest.y+ny*0.006;
+    s.vx=tangentX*railSpeed+nx*normalRelease;
+    s.vy=tangentY*railSpeed+ny*normalRelease;
     return true;
 }
-
 function newXRailExit(s){
-
-    const exit=newXRailPointAtDistance(
-        getNewXRailGeometry().exitDistance
-    );
-
-    const bp=bitPhysics(s);
-    const rpm=newBattleClamp(s.rpm,0,1);
+    const exit=newXRailPointAtDistance(getNewXRailGeometry().exitDistance);
+    const bp=bitPhysics(s), rpm=newBattleClamp(s.rpm,0,1);
+    const control=(bp.control||60)/100;
     const speed=newBattleClamp(
-        s.railSpeed*(0.90+rpm*0.08),
-        0.018,
-        0.078
+        Math.max(s.railSpeed||0,speedOf(s)*0.82)*(0.98+rpm*0.08),
+        0.055,0.220
     );
+    const direction=s.railDirection||railDirectionAtPoint(s,exit);
+    const tangentX=exit.tx*direction, tangentY=exit.ty*direction;
 
-    const direction=railDirection(s);
-    const tangentX=exit.tx*direction;
-    const tangentY=exit.ty*direction;
-
-    const tangentCarry=newBattleClamp(
-        0.07+(bp.control||60)/100*0.06,
-        0.07,0.13
-    );
-
-    /*
-      The X Exit is a continuation of the rail's actual momentum.
-      It does not teleport the Bey or manufacture a giant launch.
-    */
-    s.railEngaged=false;
-    s.railExited=true;
-
-    s.railRideTime=0;
-    s.railProgress=0;
-    s.railDistance=0;
-    s.railTravelDistance=0;
-    s.railLoops=0;
-    s.railContactPoint=null;
-
-    // Spatial separation only. There is no arbitrary timed rail cooldown.
-    s.railExitRefractory=1;
+    s.railEngaged=false; s.railExited=true;
+    s.railRideTime=0; s.railProgress=0; s.railDistance=0;
+    s.railTravelDistance=0; s.railLoops=0; s.railGrip=0;
+    s.railContactPoint=null; s.railDirection=0;
+    s.railExitRefractory=0.20;
     s.railExitRefractoryPoint={x:exit.x,y:exit.y};
 
-    s.x=exit.x;
-    s.y=exit.y+0.045;
+    const exitForward=0.88+rpm*0.12+Math.min(0.12,speed*0.80);
+    s.x=exit.x; s.y=exit.y+0.058;
+    s.vx=tangentX*speed*(0.96+control*0.08);
+    s.vy=speed*exitForward+tangentY*speed*(0.22+control*0.10);
 
-    s.vx=tangentX*speed*tangentCarry;
-    s.vy=speed+tangentY*speed*tangentCarry;
-
-    s.rpm=newBattleClamp(
-        s.rpm-
-        (0.014+s.railSpeed*0.12),
-        0,1
-    );
-
-    s.stability=newBattleClamp(
-        s.stability-0.010,
-        0,1
-    );
-
-    s.tiltLevel=newBattleClamp(
-        (s.tiltLevel||0)+0.025,
-        0,1
-    );
-
+    s.rpm=newBattleClamp(s.rpm-(0.008+(s.railSpeed||speed)*0.025),0,1);
+    s.stability=newBattleClamp(s.stability-0.008,0,1);
+    s.tiltLevel=newBattleClamp((s.tiltLevel||0)+0.025,0,1);
     s.surfaceRecovery=0.12;
 }
-
 function updateNewXRailRide(s,dt){
+    if(!s.railEngaged) return false;
 
-        if(!s.railEngaged) return false;
+    const g=getNewXRailGeometry();
+    const direction=s.railDirection||railDirection(s);
+    const bp=bitPhysics(s);
+    const rpm=newBattleClamp(s.rpm,0,1);
+    const tilt=newBattleClamp(s.tiltLevel||0,0,1);
+    const stability=newBattleClamp(s.stability||0,0,1);
+    const movement=(bp.movement||60)/100;
+    const affinity=(bp.xRailAffinity||50)/100;
+    const control=(bp.control||60)/100;
+    const previousDistance=s.railDistance;
 
-        const g = getNewXRailGeometry();
-        const direction = railDirection(s);
-        const bp = bitPhysics(s);
+    // The Bey remains the source of truth. The rail redirects its velocity;
+    // it does not create a slow canned orbit.
+    const pointNow=newXRailPointAtDistance(s.railDistance);
+    const tx0=pointNow.tx*direction, ty0=pointNow.ty*direction;
+    let tangentVelocity=s.vx*tx0+s.vy*ty0;
 
-        const movement = (bp.movement || 60)/100;
-        const affinity = (bp.xRailAffinity || 50)/100;
-
-        const rpm = newBattleClamp(s.rpm,0,1);
-        const previousDistance = s.railDistance;
-
-        s.railRideTime += dt;
-
-        /*
-          Acceleration is strongest when RPM is high and gradually disappears.
-          The rail never creates infinite speed.
-        */
-        const acceleration =
-            (
-                0.0020 +
-                movement*0.0030 +
-                affinity*0.0020
-            ) *
-            (0.30 + rpm*0.70);
-
-        const railDrag =
-            0.0014 +
-            (1-rpm)*0.0018;
-
-        s.railSpeed = newBattleClamp(
-            s.railSpeed +
-            (acceleration-railDrag)*dt*60,
-            0.012,
-            0.082
-        );
-
-        const travel = s.railSpeed*dt*60;
-
-        s.railDistance += direction*travel;
-        s.railTravelDistance += Math.abs(travel);
-
-        s.railProgress =
-            (
-                ((s.railDistance%g.total)+g.total)%g.total
-            )/g.total;
-
-        const point =
-            newXRailPointAtDistance(s.railDistance);
-
-        const tangentX = point.tx*direction;
-        const tangentY = point.ty*direction;
-
-        s.x = point.x;
-        s.y = point.y;
-
-        s.vx = tangentX*s.railSpeed;
-        s.vy = tangentY*s.railSpeed;
-
-        /*
-          Rail drains spin according to actual speed and bit behavior.
-        */
-        const drain =
-            (
-                0.010 +
-                s.railSpeed*0.040 +
-                affinity*0.004
-            ) *
-            dt;
-
-        s.rpm = newBattleClamp(s.rpm-drain,0,1);
-
-        s.stability = newBattleClamp(
-            s.stability -
-            (
-                0.0015 +
-                s.railSpeed*0.018
-            )*dt,
-            0,1
-        );
-
-        /*
-          Physical X Exit crossing.
-
-          No maximum ride timer.
-          No "one rail per battle" rule.
-        */
-        const crossed =
-            newXRailCrossedExit(
-                previousDistance,
-                s.railDistance,
-                direction
-            );
-
-        if(crossed && s.railTravelDistance>0.16){
-            newXRailExit(s);
-            return true;
-        }
-
-        // If spin is effectively gone, the Bey cannot keep riding.
-        if(s.rpm<=0.001 || s.railSpeed<=0.012){
-            newXRailExit(s);
-            return true;
-        }
-
+    if(tangentVelocity<0.050){
+        newXRailRailRelease(s,direction);
         return true;
-    };
+    }
 
+    const railDrive=(0.0012+movement*0.0022+affinity*0.0011)*(0.32+rpm*0.68);
+    const railFriction=0.00035+(1-rpm)*0.00040+tilt*0.00030;
 
-// X EXIT BARRIER
-// Normal stadium movement may never pass through the X Exit notch. Only
-// newXRailExit() is allowed to place a Bey on the other side of this boundary.
+    tangentVelocity=Math.max(
+        0.050,
+        tangentVelocity+(railDrive-railFriction)*dt*60
+    );
+
+    const speedSupport=newBattleClamp((tangentVelocity-0.050)/0.120,0,1);
+    const rpmSupport=newBattleClamp((rpm-0.16)/0.70,0,1);
+    const tiltSupport=1-newBattleClamp((tilt-0.06)/0.34,0,1);
+    const stabilitySupport=0.45+stability*0.55;
+    const support=
+        speedSupport*0.30+rpmSupport*0.22+tiltSupport*0.28+
+        stabilitySupport*0.12+control*0.05+affinity*0.03;
+
+    s.railGrip=newBattleClamp(support,0,1);
+
+    if(support<0.31||tilt>0.44||stability<0.12||tangentVelocity<0.034){
+        newXRailRailRelease(s,direction);
+        return true;
+    }
+
+    const travel=tangentVelocity*dt*60;
+    s.railDistance+=direction*travel;
+    s.railTravelDistance+=Math.abs(travel);
+
+    if(newXRailCrossedExit(previousDistance,s.railDistance,direction)&&
+       s.railTravelDistance>0.050){
+        s.railSpeed=tangentVelocity;
+        newXRailExit(s);
+        return true;
+    }
+
+    s.railProgress=(((s.railDistance%g.total)+g.total)%g.total)/g.total;
+
+    const point=newXRailPointAtDistance(s.railDistance);
+    const tx=point.tx*direction, ty=point.ty*direction;
+    const nx=-ty, ny=tx;
+    const offset=0.004+0.003*support;
+
+    s.x=point.x+nx*offset;
+    s.y=point.y+ny*offset;
+    s.railSpeed=tangentVelocity;
+
+    s.vx=tx*tangentVelocity;
+    s.vy=ty*tangentVelocity;
+
+    const rpmDrainPerSecond=
+        0.0030+tangentVelocity*0.024+(1-rpm)*0.0025+tilt*0.0015;
+    s.rpm=newBattleClamp(rpm-rpmDrainPerSecond*dt,0,1);
+    s.stability=newBattleClamp(
+        stability-(0.00025+tangentVelocity*0.0014)*dt,0,1
+    );
+    return true;
+}
+function newXRailRailRelease(s,direction){
+    const point=newXRailPointAtDistance(s.railDistance);
+    const tangentX=point.tx*direction, tangentY=point.ty*direction;
+    const normalX=-tangentY, normalY=tangentX;
+    const speed=Math.max(0.025,s.railSpeed||speedOf(s)*0.78);
+
+    s.railEngaged=false; s.railExited=false; s.railContactPoint=null;
+    s.railGrip=0; s.railDirection=0;
+
+    const tangential=speed*0.92, normal=Math.max(0.008,speed*0.24);
+    const separation=0.060+s.radius*0.04;
+    s.x=point.x+normalX*separation;
+    s.y=point.y+normalY*separation;
+    s.vx=tangentX*tangential+normalX*normal;
+    s.vy=tangentY*tangential+normalY*normal;
+
+    s.rpm=newBattleClamp(s.rpm-0.0025,0,1);
+    s.stability=newBattleClamp(s.stability-0.006,0,1);
+    s.tiltLevel=newBattleClamp((s.tiltLevel||0)+0.025,0,1);
+    s.surfaceBounce=0.16; s.surfaceRecovery=0.12;
+    s.motionPhase+=0.70+Math.random()*0.55;
+    s.motionPhase2+=0.30+Math.random()*0.45;
+    s.railExitRefractory=0;
+    s.railExitRefractoryPoint={x:s.x,y:s.y};
+}
 function enforceXRailExitBarrier(s){
 
-        if(s.railEngaged) return;
+        if(s.railEngaged || s.railExited) return;
+
+        // A strong recent collision is allowed to carry the Bey through the
+        // exit boundary. Weak normal movement still treats it as a wall.
+        if(
+            s.knockbackOverrideUntil>performance.now() &&
+            (s.knockbackOverrideForce||0)>=0.0135
+        ){
+            return;
+        }
 
         const exit =
             newXRailPointAtDistance(
@@ -5025,8 +5198,16 @@ function newPhysicsStep(s,dt){
             }
         }
 
+        applyKnockbackBoundaryOverride(s);
+
         if(s.railEngaged){
-            updateNewXRailRide(s,dt);
+            if(!Number.isFinite(s.railDistance) ||
+               !Number.isFinite(s.railSpeed) ||
+               s.railGrip<=0){
+                newXRailRailRelease(s,railDirection(s));
+            }else{
+                updateNewXRailRide(s,dt);
+            }
             return;
         }
 
@@ -5044,11 +5225,24 @@ function newPhysicsStep(s,dt){
 
             if(
                 railDistance<=contactRadius &&
-                s.railExitRefractory<=0
+                !s.railExited
             ){
 
+                const dx=s.x-nearest.x;
+                const dy=s.y-nearest.y;
+                const len=Math.hypot(dx,dy)||1;
+                const nx=dx/len;
+                const ny=dy/len;
+                const incomingNormal=s.vx*nx+s.vy*ny;
+
                 if(!tryNewXRailEngagement(s)){
-                    bounceOffRail(s,nearest);
+                    /*
+                      Only bounce when the Bey is actually entering the rail.
+                      Tangential/away movement is allowed to continue normally.
+                    */
+                    if(incomingNormal < -0.0015){
+                        bounceOffRail(s,nearest);
+                    }
                 }
 
                 if(s.railEngaged) return;
@@ -5061,6 +5255,21 @@ function newPhysicsStep(s,dt){
         */
         s.x += s.vx*dt*60;
         s.y += s.vy*dt*60;
+
+        enforceXRailExitBarrier(s);
+
+        if(s.railExited){
+            const exitPointForClear=
+                newXRailPointAtDistance(
+                    getNewXRailGeometry().exitDistance
+                );
+            if(Math.hypot(
+                s.x-exitPointForClear.x,
+                s.y-exitPointForClear.y
+            )>0.18){
+                s.railExited=false;
+            }
+        }
 
         /*
           The X Exit is a physical opening only for a Bey that is actually
@@ -5478,10 +5687,67 @@ function newPhysicsStep(s,dt){
                 0,1
             );
     };
+function breakXRailFromImpact(s,nx,ny,force){
+    if(!s.railEngaged) return false;
+
+    // Collision has already modified s.vx/s.vy. Preserve that exact physical
+    // result when handing the Bey back to normal stadium movement.
+    const speedBefore=Math.hypot(s.vx,s.vy);
+    const impactMagnitude=Math.max(0.003,force);
+    const direction=railDirection(s);
+    const point=newXRailPointAtDistance(s.railDistance);
+    const tangentX=point.tx*direction, tangentY=point.ty*direction;
+    const normalX=-tangentY, normalY=tangentX;
+
+    let vx=s.vx, vy=s.vy;
+    const outwardVelocity=vx*normalX+vy*normalY;
+    const minimumOutward=0.004+impactMagnitude*0.20;
+
+    if(outwardVelocity<minimumOutward){
+        const add=minimumOutward-outwardVelocity;
+        vx+=normalX*add;
+        vy+=normalY*add;
+    }
+
+    const postSpeed=Math.hypot(vx,vy);
+    if(speedBefore>0.020 && postSpeed<speedBefore*0.78){
+        const scale=(speedBefore*0.78)/Math.max(postSpeed,0.0001);
+        vx*=scale; vy*=scale;
+    }
+
+    s.railEngaged=false;
+    s.railExited=false;
+    s.railGrip=0;
+    s.railContactPoint=null;
+    s.railTravelDistance=0;
+    s.railRideTime=0;
+    s.railDirection=0;
+
+    s.x=point.x+normalX*0.030;
+    s.y=point.y+normalY*0.030;
+    s.vx=vx; s.vy=vy;
+
+    s.knockbackOverrideUntil=performance.now()+280;
+    s.knockbackOverrideForce=force;
+    s.rpm=newBattleClamp(s.rpm-(0.0035+force*0.20),0,1);
+    s.stability=newBattleClamp(s.stability-(0.008+force*0.35),0,1);
+    s.tiltLevel=newBattleClamp((s.tiltLevel||0)+0.045+force*0.55,0,1);
+
+    s.surfaceBounce=0.20;
+    s.surfaceRecovery=0.12;
+    s.motionPhase+=1.0+Math.random()*0.7;
+    s.motionPhase2+=0.4+Math.random()*0.5;
+    return true;
+}
 function newPhysicsCollision(dt){
     const p=NEW_BATTLE.player;
     const c=NEW_BATTLE.cpu;
-    if(!p||!c||p.railEngaged||c.railEngaged) return;
+    if(!p||!c) return;
+
+    // A Bey riding the X Rail is still physically hittable. A sufficiently
+    // strong impact can break its rail grip; weak contact does not.
+    const pWasOnRail=!!p.railEngaged;
+    const cWasOnRail=!!c.railEngaged;
 
     const dx=c.x-p.x, dy=c.y-p.y;
     const dist=Math.hypot(dx,dy);
@@ -5512,14 +5778,38 @@ function newPhysicsCollision(dt){
     const tangentRelative=rvx*tx+rvy*ty;
     const totalRelative=Math.max(relativeSpeed,0.0001);
 
-    // Tangential clashes still have real energy. This is deliberately higher
-    // than V9 so stamina/defense mirrors cannot devolve into tiny taps.
-    const grazingEnergy=totalRelative*0.30;
+    // Directional momentum:
+    // each Bey brings its own mass + velocity + RPM into the collision.
+    // A high-Attack Bey on a controlled bit can hit hard, but a heavier/faster
+    // Bey arriving with much more momentum can still transfer more energy.
+    const pSpeed=Math.hypot(p.vx,p.vy);
+    const cSpeed=Math.hypot(c.vx,c.vy);
+    const pMass=p.mass||1;
+    const cMass=c.mass||1;
+
+    const pMomentum=
+        pMass*pSpeed*Math.max(0.35,Math.pow(pRPM,0.72));
+    const cMomentum=
+        cMass*cSpeed*Math.max(0.35,Math.pow(cRPM,0.72));
+
+    // Closing speed identifies who is actually driving into the contact.
+    const pClosing=Math.max(0,-closing);
+    const cClosing=Math.max(0,closing);
+
+    // Kinetic-energy-style term. Squared velocity makes a fast crash
+    // substantially more energetic than a slow bump.
+    const pKinetic=
+        0.5*pMass*pSpeed*pSpeed*
+        (0.48+0.52*pRPM);
+    const cKinetic=
+        0.5*cMass*cSpeed*cSpeed*
+        (0.48+0.52*cRPM);
+
+    // Tangential clashes still have real energy, but they are weaker than a
+    // direct collision.
+    const grazingEnergy=totalRelative*0.22;
 
     // Blade Attack + Knockback are combat stats, not Bit-type permissions.
-    // A Phoenix Wing + Hexa can therefore hit hard even though Hexa does
-    // not move like Rush. The bit controls how it gets there; the blade and
-    // combo stats control what happens when contact occurs.
     const pCombatRating=
         0.58+
         pAttack*0.78+
@@ -5529,14 +5819,26 @@ function newPhysicsCollision(dt){
         cAttack*0.78+
         cKB*0.52;
 
+    // Momentum is the physical input; Attack/Knockback determine how well
+    // the Bey converts that input into an offensive collision.
+    const pEnergy=
+        pKinetic+
+        pClosing*pMomentum*0.55+
+        grazingEnergy*0.32;
+    const cEnergy=
+        cKinetic+
+        cClosing*cMomentum*0.55+
+        grazingEnergy*0.32;
+
     const statDrivenContact=
-        (0.0018+Math.min(pCombatRating,cCombatRating)*0.0018)*
+        (0.0014+Math.min(pCombatRating,cCombatRating)*0.0014)*
         Math.pow((pRPM+cRPM)*0.5,0.70);
 
     const effectiveImpact=Math.max(
         impactSpeed,
         grazingEnergy,
-        statDrivenContact
+        statDrivenContact,
+        Math.sqrt(Math.max(pEnergy,cEnergy))*0.62
     );
 
     const directness=newBattleClamp(
@@ -5545,20 +5847,30 @@ function newPhysicsCollision(dt){
     );
     const avgRPM=(pRPM+cRPM)*0.5;
 
-    // High RPM makes impacts energetic; Attack/Knockback amplify the
-    // offensive side without making a slow Stamina tip move like Attack.
     const contactEnergy=
         effectiveImpact*
         (0.88+avgRPM*0.72);
 
+    const pEnergyScale=
+        0.72+
+        newBattleClamp(pEnergy/0.0018,0,2.4)*0.22+
+        newBattleClamp(pMomentum/0.040,0,2.2)*0.16;
+
+    const cEnergyScale=
+        0.72+
+        newBattleClamp(cEnergy/0.0018,0,2.4)*0.22+
+        newBattleClamp(cMomentum/0.040,0,2.2)*0.16;
+
     const pHit =
         contactEnergy *
+        pEnergyScale *
         (0.62+pKB*1.28) *
         (0.64+pAttack*0.70) *
         (0.68+pRPM*0.50);
 
     const cHit =
         contactEnergy *
+        cEnergyScale *
         (0.62+cKB*1.28) *
         (0.64+cAttack*0.70) *
         (0.68+cRPM*0.50);
@@ -5581,18 +5893,25 @@ function newPhysicsCollision(dt){
         (0.86+heavyFactor*0.44)*
         hitRoll;
 
+    // Rail riding is not immunity. A genuinely heavy collision can break the
+    // rider's grip and send it back into normal stadium physics.
+    const pRailBreakForce=cForce;
+    const cRailBreakForce=pForce;
+    const railBreakThreshold=0.0135;
+    const railCollisionBreakThreshold=0.0012;
+
     // IMPORTANT: each Bey's own force is applied to the opponent.
     // This restores the directional Knockback model.
     const pKnockback=
         Math.max(
-            0.0024+contactEnergy*0.070,
-            pForce*(0.98-cDef*0.30)
+            0.0040+contactEnergy*0.095,
+            pForce*(1.08-cDef*0.26)
         );
 
     const cKnockback=
         Math.max(
-            0.0024+contactEnergy*0.070,
-            cForce*(0.98-pDef*0.30)
+            0.0040+contactEnergy*0.095,
+            cForce*(1.08-pDef*0.26)
         );
 
     // Opponent displacement.
@@ -5644,20 +5963,22 @@ function newPhysicsCollision(dt){
       doesn't automatically equal an instant Spin Finish.
     */
     const baseRPMDamage=
-        0.0038+
-        effectiveImpact*0.034+
-        Math.pow(momentumFactor,1.42)*0.0015;
+        0.0046+
+        effectiveImpact*0.041+
+        Math.pow(momentumFactor,1.42)*0.0018;
 
     const pToCDamage=
         baseRPMDamage*
         (0.82+pAttack*0.58)*
         (0.72+pRPM*0.42)*
+        (0.82+newBattleClamp(pMomentum/0.035,0,2.2)*0.22)*
         (1-cDef*0.30);
 
     const cToPDamage=
         baseRPMDamage*
         (0.82+cAttack*0.58)*
         (0.72+cRPM*0.42)*
+        (0.82+newBattleClamp(cMomentum/0.035,0,2.2)*0.22)*
         (1-pDef*0.30);
 
     c.rpm=newBattleClamp(c.rpm-pToCDamage,0,1);
@@ -5673,20 +5994,26 @@ function newPhysicsCollision(dt){
 
     const centerCombatQuality=
         bothNonAttackBits
-            ? 1.0+
-              ((pAttack+pKB+cAttack+cKB)/396)*0.42
+            ? 1.16+
+              ((pAttack+pKB+cAttack+cKB)/396)*0.58
             : 1.0;
 
-    p.rpm=newBattleClamp(
-        p.rpm-
-        (cToPDamage*0.10*(centerCombatQuality-1)),
-        0,1
-    );
-    c.rpm=newBattleClamp(
-        c.rpm-
-        (pToCDamage*0.10*(centerCombatQuality-1)),
-        0,1
-    );
+    if(bothNonAttackBits){
+        const centerImpactBoost=centerCombatQuality;
+        p.vx-=nx*(cKnockback*(centerImpactBoost-1)*0.42);
+        p.vy-=ny*(cKnockback*(centerImpactBoost-1)*0.42);
+        c.vx+=nx*(cKnockback*(centerImpactBoost-1)*0.42);
+        c.vy+=ny*(cKnockback*(centerImpactBoost-1)*0.42);
+
+        p.rpm=newBattleClamp(
+            p.rpm-cToPDamage*(centerImpactBoost-1)*0.42,
+            0,1
+        );
+        c.rpm=newBattleClamp(
+            c.rpm-pToCDamage*(centerImpactBoost-1)*0.42,
+            0,1
+        );
+    }
 
     const stabilityHit=
         0.007+
@@ -5748,6 +6075,21 @@ function newPhysicsCollision(dt){
     c.lastImpactForce=pKnockback;
     p.lastImpactAttacker="cpu";
     c.lastImpactAttacker="player";
+
+    if(pWasOnRail &&
+       Math.max(pRailBreakForce,Math.abs(p.lastKnockback||0))>=railCollisionBreakThreshold){
+        breakXRailFromImpact(
+            p,nx,ny,
+            Math.max(pRailBreakForce,Math.abs(p.lastKnockback||0))
+        );
+    }
+    if(cWasOnRail &&
+       Math.max(cRailBreakForce,Math.abs(c.lastKnockback||0))>=railCollisionBreakThreshold){
+        breakXRailFromImpact(
+            c,-nx,-ny,
+            Math.max(cRailBreakForce,Math.abs(c.lastKnockback||0))
+        );
+    }
 }
 
 // Launch angle and technique are selected on the stadium setup view.
