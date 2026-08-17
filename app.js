@@ -4398,7 +4398,26 @@ function newBattleFrame(now){
 
         newPhysicsStep(p,dt);
         newPhysicsStep(c,dt);
+
+        if(
+            !Number.isFinite(p.x)||!Number.isFinite(p.y)||
+            !Number.isFinite(p.vx)||!Number.isFinite(p.vy)||
+            !Number.isFinite(c.x)||!Number.isFinite(c.y)||
+            !Number.isFinite(c.vx)||!Number.isFinite(c.vy)
+        ){
+            throw new Error("Non-finite Bey physics state.");
+        }
+
         newPhysicsCollision(dt);
+
+        if(
+            !Number.isFinite(p.x)||!Number.isFinite(p.y)||
+            !Number.isFinite(p.vx)||!Number.isFinite(p.vy)||
+            !Number.isFinite(c.x)||!Number.isFinite(c.y)||
+            !Number.isFinite(c.vx)||!Number.isFinite(c.vy)
+        ){
+            throw new Error("Non-finite collision result.");
+        }
 
         const pe=document.getElementById("newPlayerBey");
         const ce=document.getElementById("newCpuBey");
@@ -5246,6 +5265,141 @@ function newPhysicsStep(s,dt){
                 }
 
                 if(s.railEngaged) return;
+            }
+        }
+
+        /*
+          SOFT COMBAT ENGAGEMENT
+          ----------------------
+          This is trajectory bias only. It does not guarantee a hit and it
+          does not create a timer. Attack Bits get stronger convergence;
+          non-attack Bits get a gentler version so they actually engage.
+        */
+        {
+            const opponent =
+                s===NEW_BATTLE.player
+                    ? NEW_BATTLE.cpu
+                    : NEW_BATTLE.player;
+
+            if(opponent){
+                const ox=Number(opponent.x);
+                const oy=Number(opponent.y);
+                const sx=Number(s.x);
+                const sy=Number(s.y);
+
+                if(
+                    Number.isFinite(ox) &&
+                    Number.isFinite(oy) &&
+                    Number.isFinite(sx) &&
+                    Number.isFinite(sy)
+                ){
+                    const dx=ox-sx;
+                    const dy=oy-sy;
+                    const d=Math.hypot(dx,dy);
+
+                    if(
+                        d>0.14 &&
+                        d<0.43 &&
+                        s.rpm>0.20 &&
+                        opponent.rpm>0.05
+                    ){
+                        const invD=1/Math.max(d,0.001);
+                        const tx=-dy*invD;
+                        const ty=dx*invD;
+                        const ax=dx*invD;
+                        const ay=dy*invD;
+
+                        const attackStat=
+                            newBattleClamp(
+                                Number(s.stats && s.stats.attack || 70)/99,
+                                0,1
+                            );
+
+                        const kbStat=
+                            newBattleClamp(
+                                Number(s.stats && s.stats.knockback || 70)/99,
+                                0,1
+                            );
+
+                        const attackBit=
+                            Number(bp.movement||60)>=80;
+
+                        const opponentAttackBit=
+                            opponent.bitPhysicsType==="attack" ||
+                            Number(
+                                opponent.stats &&
+                                opponent.stats.movement ||
+                                60
+                            )>=80;
+
+                        const bothNonAttack=
+                            !attackBit && !opponentAttackBit;
+
+                        /*
+                          The wave creates windows of engagement. It is not a
+                          countdown, so it cannot guarantee a collision.
+                        */
+                        const wave=
+                            0.5+
+                            0.5*Math.sin(
+                                (s.motionPhase||0)*0.61+
+                                (s.motionPhase2||0)*0.37
+                            );
+
+                        const distanceFactor=
+                            newBattleClamp(
+                                (0.43-d)/0.25,
+                                0,1
+                            );
+
+                        const readiness=
+                            newBattleClamp(
+                                0.48+
+                                s.rpm*0.28+
+                                (1-(s.tiltLevel||0))*0.16+
+                                wave*0.16,
+                                0,1
+                            );
+
+                        const threshold=
+                            bothNonAttack ? 0.59 : 0.47;
+
+                        if(readiness>threshold){
+
+                            const base=
+                                attackBit
+                                    ? 0.00052+
+                                      attackStat*0.00055+
+                                      kbStat*0.00020
+                                    : 0.00030+
+                                      attackStat*0.00026+
+                                      kbStat*0.00018;
+
+                            const strength=
+                                base*
+                                distanceFactor*
+                                (0.72+0.28*s.rpm)*
+                                (bothNonAttack?1.30:1.0);
+
+                            /*
+                              Mostly crossing force, with a smaller inward
+                              component. This prevents permanent homing.
+                            */
+                            const inward=
+                                strength*(0.35+0.18*wave);
+
+                            const crossing=
+                                strength*(0.70-0.18*wave);
+
+                            s.vx+=
+                                (ax*inward+tx*crossing)*
+                                dt*60;
+                            s.vy+=
+                                (ay*inward+ty*crossing)*
+                                dt*60;
+                        }
+                    }
+                }
             }
         }
 
